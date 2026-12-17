@@ -282,22 +282,18 @@ instance
   apply' (AdamMomentum2Update beta2) (momentum2, gradient) =
     mulScalar beta2 momentum2 + mulScalar (1 - beta2) (mul gradient gradient)
 
-data AdamBiasAdjustment = AdamBiasAdjustment AdamIter Float
+newtype AdamBiasAdjustment device dtype =
+  AdamBiasAdjustment (Tensor device dtype '[])
 
 -- | bias adjustment
 instance
   ( momentum ~ Tensor device dtype shape,
-    KnownDevice device,
-    KnownDType dtype,
     shape ~ Reverse (Reverse shape),
     BasicArithmeticDTypeIsValid device dtype
   ) =>
-  Apply' AdamBiasAdjustment momentum momentum
+  Apply' (AdamBiasAdjustment device dtype) momentum momentum
   where
-  apply' (AdamBiasAdjustment iter beta) momentum =
-    let iter' = toDevice @device @'( 'D.CPU, 0) . toDType @dtype @'D.Int64 $ iter + 1
-        beta' = full @'[] @dtype @device beta
-     in momentum `div` (1 - pow iter' beta')
+  apply' (AdamBiasAdjustment denom) momentum = momentum `div` denom
 
 data AdamParameterUpdate device dtype = AdamParameterUpdate Float (LearningRate device dtype)
 
@@ -326,7 +322,10 @@ adam ::
   forall gradients tensors momenta adamStep dtype device.
   ( HZipWith AdamMomentum1Update momenta gradients momenta,
     HZipWith AdamMomentum2Update momenta gradients momenta,
-    HMap' AdamBiasAdjustment momenta momenta,
+    KnownDevice device,
+    KnownDType dtype,
+    BasicArithmeticDTypeIsValid device dtype,
+    HMap' (AdamBiasAdjustment device dtype) momenta momenta,
     HZipWith3 (AdamParameterUpdate device dtype) tensors momenta momenta tensors
   ) =>
   -- | learning rate
@@ -344,8 +343,13 @@ adam learningRate gradients parameters Adam {..} =
   where
     momenta1' = hzipWith (AdamMomentum1Update beta1) momenta1 gradients
     momenta2' = hzipWith (AdamMomentum2Update beta2) momenta2 gradients
-    biasAdjustedMomenta1 = hmap' (AdamBiasAdjustment iter beta1) momenta1'
-    biasAdjustedMomenta2 = hmap' (AdamBiasAdjustment iter beta2) momenta2'
+
+    t = toDevice @device (toDType @dtype (iter + 1))
+    correction beta = AdamBiasAdjustment (1 - pow t (full @'[] @dtype @device beta))
+
+    biasAdjustedMomenta1 = hmap' (correction beta1) momenta1'
+    biasAdjustedMomenta2 = hmap' (correction beta2) momenta2'
+
     parameters' =
       hzipWith3
         (AdamParameterUpdate 1e-37 learningRate)
@@ -356,7 +360,10 @@ adam learningRate gradients parameters Adam {..} =
 instance
   ( HZipWith AdamMomentum1Update momenta gradients momenta,
     HZipWith AdamMomentum2Update momenta gradients momenta,
-    HMap' AdamBiasAdjustment momenta momenta,
+    KnownDevice device,
+    KnownDType dtype,
+    BasicArithmeticDTypeIsValid device dtype,
+    HMap' (AdamBiasAdjustment device dtype) momenta momenta,
     HZipWith3 (AdamParameterUpdate device dtype) tensors momenta momenta tensors
   ) =>
   Optimizer (Adam momenta) gradients tensors dtype device
