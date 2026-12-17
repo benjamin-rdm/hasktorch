@@ -30,7 +30,7 @@ import Torch.Typed.Factories
 import Torch.Typed.Functional
 import Torch.Typed.Parameter
 import Torch.Typed.Tensor
-import Prelude hiding (div, sqrt)
+import Prelude hiding (sqrt)
 
 type LearningRate device dtype = Tensor device dtype '[]
 
@@ -282,18 +282,11 @@ instance
   apply' (AdamMomentum2Update beta2) (momentum2, gradient) =
     mulScalar beta2 momentum2 + mulScalar (1 - beta2) (mul gradient gradient)
 
-newtype AdamBiasAdjustment device dtype =
-  AdamBiasAdjustment (Tensor device dtype '[])
+newtype AdamBiasAdjustment = AdamBiasAdjustment Double
 
 -- | bias adjustment
-instance
-  ( momentum ~ Tensor device dtype shape,
-    shape ~ Reverse (Reverse shape),
-    BasicArithmeticDTypeIsValid device dtype
-  ) =>
-  Apply' (AdamBiasAdjustment device dtype) momentum momentum
-  where
-  apply' (AdamBiasAdjustment denom) momentum = momentum `div` denom
+instance (momentum ~ Tensor device dtype shape) => Apply' AdamBiasAdjustment momentum momentum where
+  apply' (AdamBiasAdjustment denom) = divScalar denom
 
 data AdamParameterUpdate device dtype = AdamParameterUpdate Float (LearningRate device dtype)
 
@@ -322,10 +315,7 @@ adam ::
   forall gradients tensors momenta adamStep dtype device.
   ( HZipWith AdamMomentum1Update momenta gradients momenta,
     HZipWith AdamMomentum2Update momenta gradients momenta,
-    KnownDevice device,
-    KnownDType dtype,
-    BasicArithmeticDTypeIsValid device dtype,
-    HMap' (AdamBiasAdjustment device dtype) momenta momenta,
+    HMap' AdamBiasAdjustment momenta momenta,
     HZipWith3 (AdamParameterUpdate device dtype) tensors momenta momenta tensors
   ) =>
   -- | learning rate
@@ -344,8 +334,8 @@ adam learningRate gradients parameters Adam {..} =
     momenta1' = hzipWith (AdamMomentum1Update beta1) momenta1 gradients
     momenta2' = hzipWith (AdamMomentum2Update beta2) momenta2 gradients
 
-    t = toDevice @device (toDType @dtype (iter + 1))
-    correction beta = AdamBiasAdjustment (1 - pow t (full @'[] @dtype @device beta))
+    t = toInt (iter + 1)
+    correction beta = AdamBiasAdjustment (1 - realToFrac beta ^ t)
 
     biasAdjustedMomenta1 = hmap' (correction beta1) momenta1'
     biasAdjustedMomenta2 = hmap' (correction beta2) momenta2'
@@ -360,10 +350,7 @@ adam learningRate gradients parameters Adam {..} =
 instance
   ( HZipWith AdamMomentum1Update momenta gradients momenta,
     HZipWith AdamMomentum2Update momenta gradients momenta,
-    KnownDevice device,
-    KnownDType dtype,
-    BasicArithmeticDTypeIsValid device dtype,
-    HMap' (AdamBiasAdjustment device dtype) momenta momenta,
+    HMap' AdamBiasAdjustment momenta momenta,
     HZipWith3 (AdamParameterUpdate device dtype) tensors momenta momenta tensors
   ) =>
   Optimizer (Adam momenta) gradients tensors dtype device
